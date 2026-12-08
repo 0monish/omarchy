@@ -41,11 +41,16 @@ list_mounted() {
       (
         if ($mps | length > 0) and (($mps | any(is_sys)) | not)
            and ($any_device == 1 or $ext or ($mps | any(is_media))) then
-          [.path, .size, .fstype, .label, $mps[0]] | map(select(. != null and . != "")) | join("  ")
+          {path: .path, row: ([.path, .size, .fstype, .label, $mps[0]] | map(select(. != null and . != "")) | join("  "))}
         else empty end
       ),
       ((.children // []) | visit($ext));
-    (.blockdevices // []) | visit(false)
+    # A device may occur under multiple parents. Deduplicate only eligible
+    # rows, so an earlier internal parent cannot hide an external occurrence.
+    reduce ((.blockdevices // []) | visit(false)) as $item
+      ({seen: {}, rows: []};
+       if .seen[$item.path] then . else .seen[$item.path] = true | .rows += [$item.row] end)
+    | .rows[]
   '
 }
 

@@ -190,6 +190,18 @@ if ((json)); then
   luks_part="{\"name\":\"sdb1\",\"path\":\"/dev/sdb1\",\"type\":\"part\",\"size\":\"1.8T\",\"fstype\":\"crypto_LUKS\",\"label\":\"Backup\",\"mountpoints\":[],\"model\":null,\"rm\":false,\"hotplug\":true,\"tran\":\"usb\",\"children\":$luks_children}"
   luks_disk="{\"name\":\"sdb\",\"path\":\"/dev/sdb\",\"type\":\"disk\",\"size\":\"1.8T\",\"fstype\":null,\"label\":null,\"mountpoints\":[],\"model\":\"WD My Passport\",\"rm\":false,\"hotplug\":true,\"tran\":\"usb\",\"children\":[$luks_part]}"
 
+  if [[ -n ${TEST_REPEAT_MAPPER:-} && -z $dev ]]; then
+    jq -cn --argjson mapper "$luks_children" --argjson usb "$usb_disk" '
+      {blockdevices: [
+        {path: "/dev/mock-internal", children: $mapper},
+        $usb,
+        {path: "/dev/mock-usb-a", tran: "usb", children: $mapper},
+        {path: "/dev/mock-usb-b", tran: "usb", children: $mapper}
+      ]}
+    ' | json_view
+    exit 0
+  fi
+
   case $dev in
     "")
       cat <<JSON
@@ -423,6 +435,20 @@ grep -q '^/dev/dm-1 .*/backup$' "$mount_state/gum_choices" || fail "unmount pick
 grep -qx 'udisksctl unmount -b /dev/dm-1' "$test_tmp/mount-calls.log" || fail "unmount picker unmounts the selected cleartext device"
 grep -qx 'udisksctl lock -b /dev/sdb1' "$test_tmp/mount-calls.log" || fail "unmount picker locks the backing LUKS partition"
 pass "unmount picker inherits external transport for an encrypted drive"
+
+# Same mapper can appear beneath more than one parent. Ignore ineligible
+# occurrences first and keep first-eligible order without duplicate rows.
+reset_mount_state
+touch "$mount_state/luks_unlocked" "$mount_state/luks_mounted"
+printf '/backup-usb\n' >"$mount_state/usb_mounted"
+TEST_REPEAT_MAPPER=1 TEST_LUKS_MOUNTPOINT=/backup TEST_GUM_PICK=/dev/dm-1 run_mount_cli "$unmount_cmd" >/dev/null
+choices=$(awk '{print $1}' "$mount_state/gum_choices")
+[[ $choices == $'/dev/sda1\n/dev/dm-1' ]] || fail "unmount picker lists distinct eligible paths in discovery order" "$choices"
+[[ $(grep -cx 'udisksctl unmount -b /dev/dm-1' "$test_tmp/mount-calls.log") -eq 1 ]] ||
+  fail "deduplicated picker unmounts the selected mapper once"
+[[ $(grep -cx 'udisksctl lock -b /dev/sdb1' "$test_tmp/mount-calls.log") -eq 1 ]] ||
+  fail "deduplicated picker locks the backing LUKS partition once"
+pass "unmount picker shows each eligible mapped device once, in discovery order"
 
 # Unmount refuses system mounts, multi-mount devices, and non-block mounts.
 reset_mount_state
